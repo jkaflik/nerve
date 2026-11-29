@@ -66,17 +66,21 @@ def _semaphore() -> asyncio.Semaphore:
     return sem
 
 
+async def run_async(fn: Callable, timeout: float) -> Any:
+    sem = _semaphore()
+    if sem.locked():
+        raise Busy()
+    async with sem:
+        return await asyncio.wait_for(fn(), timeout)
+
+
 async def run_blocking(fn: Callable[[], Any], timeout: float) -> Any:
     """Run ``fn`` in a thread under the shared semaphore, bounded by ``timeout``.
 
     Raises :class:`Busy` immediately when the semaphore is exhausted (the
     route answers 429) and :class:`asyncio.TimeoutError` past the timeout.
     """
-    sem = _semaphore()
-    if sem.locked():
-        raise Busy()
-    async with sem:
-        return await asyncio.wait_for(asyncio.to_thread(fn), timeout)
+    return await run_async(lambda: asyncio.to_thread(fn), timeout)
 
 
 def _now() -> str:

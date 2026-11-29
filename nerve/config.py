@@ -2741,6 +2741,13 @@ class MemoryConfig:
     memorize_model: str = DEFAULT_MEMORIZE_MODEL  # Extraction & preprocessing
     fast_model: str = DEFAULT_FAST_MODEL  # Category summaries, date resolution
     embed_model: str = ""
+    llm_provider: str = "default"  # default | openai | chatgpt
+    llm_model: str = ""
+    llm_base_url: str = ""
+    llm_api_key: str = field(default="", repr=False)
+    embedding_base_url: str = ""
+    embedding_api_key: str = field(default="", repr=False)
+    embeddings_enabled: bool | None = None  # None: legacy openai_api_key detection
     sqlite_dsn: str = ""
     semantic_dedup_threshold: float = 0.85  # Cosine similarity threshold for semantic dedup
     knowledge_filter: bool = False  # Post-extraction LLM filter for generic knowledge (extra API call)
@@ -2751,6 +2758,13 @@ class MemoryConfig:
     @_coerced
     def from_dict(cls, d: dict) -> MemoryConfig:
         default_dsn = f"sqlite:///{paths.memu_sqlite()}"
+        llm_provider = d.get("llm_provider", "default")
+        if llm_provider not in ("default", "openai", "chatgpt"):
+            raise ConfigError("Invalid memory.llm_provider")
+        llm_base_url = _checked_http_url(d.get("llm_base_url"), "memory.llm_base_url")
+        if llm_provider == "openai" and not llm_base_url:
+            raise ConfigError("memory.llm_base_url is required for the OpenAI-compatible memory model")
+        llm_model = str(d.get("llm_model") or "")
         raw_cats = d.get("categories", [])
         categories = [MemoryCategoryConfig.from_dict(c) for c in raw_cats]
         raw_loom = d.get("loom")
@@ -2762,9 +2776,16 @@ class MemoryConfig:
             raw_loom = None
         return cls(
             backend=str(d.get("backend") or DEFAULT_MEMORY_BACKEND).strip().lower(),
-            recall_model=d.get("recall_model", DEFAULT_RECALL_MODEL),
-            memorize_model=d.get("memorize_model", DEFAULT_MEMORIZE_MODEL),
-            fast_model=d.get("fast_model", DEFAULT_FAST_MODEL),
+            llm_provider=llm_provider,
+            llm_model=llm_model,
+            llm_base_url=llm_base_url,
+            llm_api_key=d.get("llm_api_key") or "",
+            embedding_base_url=_checked_http_url(d.get("embedding_base_url"), "memory.embedding_base_url"),
+            embedding_api_key=d.get("embedding_api_key") or "",
+            embeddings_enabled=d.get("embeddings_enabled"),
+            recall_model=llm_model or d.get("recall_model", DEFAULT_RECALL_MODEL),
+            memorize_model=llm_model or d.get("memorize_model", DEFAULT_MEMORIZE_MODEL),
+            fast_model=llm_model or d.get("fast_model", DEFAULT_FAST_MODEL),
             embed_model=d.get("embed_model", ""),
             sqlite_dsn=d.get("sqlite_dsn", default_dsn),
             semantic_dedup_threshold=d.get("semantic_dedup_threshold", 0.85),
@@ -4625,6 +4646,15 @@ class NerveConfig:
         if self.proxy.enabled:
             return self.proxy.api_key
         return self.anthropic_api_key
+
+    @property
+    def embeddings_enabled(self) -> bool:
+        if self.memory.embeddings_enabled is not None:
+            return self.memory.embeddings_enabled
+        return bool(self.memory.embedding_base_url or self.openai_api_key)
+
+    def chat_provider_available(self) -> bool:
+        return self.agent.backend == "codex" or self.credential_available()
 
     def credential_available(self) -> bool:
         """Whether the agent can talk to a model at all.

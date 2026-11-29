@@ -433,7 +433,7 @@ async def start_on_boot(engine: "AgentEngine", workspace: Path) -> OnboardingSta
     gateway calls this once at start-up; one-shot CLI engines do not.
     """
     try:
-        if not engine.config.credential_available():
+        if not engine.config.chat_provider_available():
             return None
         state = await read_state(engine.db, workspace)
         if state.status != PENDING or state.stored[0] != REQUESTED:

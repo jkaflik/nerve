@@ -1252,6 +1252,27 @@ class TestProfile:
 
 @pytest.mark.asyncio
 class TestMemory:
+    async def test_independent_connections_and_key_bound_to_endpoint(self, claimed):
+        url = "/api/setup/model-connections"
+        chat = {"role": "chat", "provider": "endpoint", "model": "chat-A", "base_url": "https://chat.invalid/v1"}
+        memory = {"role": "memory", "provider": "chatgpt", "model": "memory-B"}
+        embedding = {"role": "embedding", "provider": "endpoint", "model": "embed-C", "base_url": "https://embed.invalid/v1"}
+        async with claimed.client() as http:
+            response = await http.put(url, json=[chat | {"api_key": _OPENAI}])
+            assert response.status_code == 200 and _OPENAI not in response.text
+            response = await http.put(url, json=[memory, embedding])
+            assert response.status_code == 200
+            config = claimed.config
+            assert config.codex.api_key == _OPENAI
+            assert config.memory.recall_model == config.memory.fast_model == config.memory.memorize_model == "memory-B"
+            assert config.memory.embed_model == "embed-C" and config.embeddings_enabled
+            assert not config.memory.embedding_api_key
+            assert (await http.put(url, json=[chat | {"model": "chat-D"}])).is_success
+            assert claimed.config.codex.api_key == _OPENAI
+            assert (await http.put(url, json=[chat | {"base_url": "https://another.invalid/v1"}])).is_success
+            assert not claimed.config.codex.api_key
+            assert claimed.config.memory.llm_provider == "chatgpt"
+
     async def test_key_adds_a_restart_debt_and_removal_clears_the_key(self, claimed):
         async with claimed.client() as http:
             bad = await http.put("/api/setup/memory", json={"openai_api_key": "nope"})

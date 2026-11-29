@@ -293,6 +293,7 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
         // type (and, for Bedrock, the region) always rides along.
         Object.assign(diff, candidate());
       }
+      if (detail.chat_backend === 'codex') diff.type = form.type;
       if (Object.keys(diff).length === 0) return true;
       body = diff;
     }

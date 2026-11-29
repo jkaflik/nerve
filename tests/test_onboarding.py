@@ -125,7 +125,7 @@ def _engine(
     ``outcome``, after storing a reply with ``reply_blocks`` when given."""
     engine = MagicMock()
     engine.db = db
-    engine.config.credential_available.return_value = True
+    engine.config.chat_provider_available.return_value = True
     turn = SimpleNamespace(outcome=None)
 
     async def _run(**kwargs):
@@ -1353,7 +1353,7 @@ class TestBoot:
         apply_mode(tmp_path, "personal")
         await onboarding.request(db, tmp_path, actor_id=None)
         engine = _engine(db)
-        engine.config.credential_available.return_value = False
+        engine.config.chat_provider_available.return_value = False
         assert await onboarding.start_on_boot(engine, tmp_path) is None
         assert (await db.get_onboarding())["status"] == "requested"
 

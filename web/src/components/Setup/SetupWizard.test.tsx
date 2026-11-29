@@ -24,6 +24,8 @@ vi.mock('../../api/client', async () => {
       setupHostLogin: vi.fn(),
       setupModels: vi.fn(),
       setupMemoryTest: vi.fn(),
+      testModelConnection: vi.fn(),
+      saveModelConnections: vi.fn(),
       setupTelegramTest: vi.fn(),
       setupSlackTest: vi.fn(),
       setupPairing: vi.fn(),
@@ -906,6 +908,28 @@ describe('forms open on server values and send the right payload', () => {
     expect(screen.getByText(/the Nerve entry is added and the rest is left alone/)).toBeInTheDocument();
     await userEvent.click(continueButton());
     await waitFor(() => expect(api.setupStep).toHaveBeenCalledWith('agents', { agents: ['claude-code', 'codex'], conflict_policy: 'merge' }));
+  });
+
+  it('tests subscription memory and saves it alongside a keyless embedding endpoint', async () => {
+    current = withStep(makeState(), step('memory', {}, { llm_provider: 'default', embed_model: 'embed-A' }));
+    m(api.testModelConnection).mockResolvedValue({ ok: true, detail: 'Model responded.' });
+    m(api.saveModelConnections).mockResolvedValue(current);
+    renderAt('/setup/memory');
+    await heading('Memory');
+    const memory = within(screen.getByRole('group', { name: 'Memory model' }));
+    await userEvent.selectOptions(memory.getByRole('combobox'), 'chatgpt');
+    await userEvent.type(memory.getByLabelText('Model ID'), 'memory-B');
+    await userEvent.click(memory.getByRole('button', { name: 'Test memory model' }));
+    expect(api.testModelConnection).toHaveBeenCalledWith(expect.objectContaining({ role: 'memory', provider: 'chatgpt', model: 'memory-B' }));
+    const embedding = within(screen.getByRole('group', { name: 'Embeddings' }));
+    await userEvent.selectOptions(embedding.getByRole('combobox'), 'endpoint');
+    await userEvent.clear(embedding.getByLabelText('Base URL'));
+    await userEvent.type(embedding.getByLabelText('Base URL'), 'http://proxy.local/v1');
+    await userEvent.click(continueButton());
+    expect(api.saveModelConnections).toHaveBeenCalledWith([
+      expect.objectContaining({ role: 'memory', provider: 'chatgpt', model: 'memory-B' }),
+      expect.objectContaining({ role: 'embedding', model: 'embed-A', base_url: 'http://proxy.local/v1' }),
+    ]);
   });
 
   it('memory: embeddings are the opening choice; declining them is a decision; a key is sent when chosen', async () => {

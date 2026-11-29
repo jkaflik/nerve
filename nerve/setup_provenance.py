@@ -69,6 +69,9 @@ CREDENTIAL_PATHS: tuple[str, ...] = (
     "slack.app_token",
     "sync.telegram.api_id",
     "sync.telegram.api_hash",
+    "codex.api_key",
+    "memory.llm_api_key",
+    "memory.embedding_api_key",
     "github_token",
     "sync.gmail.accounts",
 )

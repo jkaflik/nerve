@@ -204,7 +204,7 @@ ETAG_FIELDS: dict[str, tuple[str, ...]] = {
     STEP_CLAIM: ("username", "passwordless"),
     STEP_MODE: ("mode", "templates_present", "task_present", "work"),
     STEP_PROVIDER: (
-        "type", "credential", "anthropic_api_key", "claude_oauth_token",
+        "type", "credential", "anthropic_api_key", "claude_oauth_token", "chat_backend", "codex_url", "codex_model",
         "proxy_enabled", "aws_region", "aws_profile", "model", "effort", "cron_model",
     ),
     STEP_PROFILE: (
@@ -213,7 +213,7 @@ ETAG_FIELDS: dict[str, tuple[str, ...]] = {
         "language", "agent_name", "agent_emoji", "about_set", "user_md_pristine",
         "identity_md_pristine",
     ),
-    STEP_MEMORY: ("backend", "openai_api_key", "embeddings_chosen", "embed_model"),
+    STEP_MEMORY: ("backend", "openai_api_key", "embeddings_chosen", "embed_model", "llm_provider", "llm_model", "llm_base_url", "embedding_base_url"),
     STEP_CHANNELS: (
         "telegram.enabled", "telegram.bot_token", "telegram.dm_policy",
         "slack.enabled", "slack.mode", "slack.bot_token", "slack.app_token",
@@ -606,6 +606,12 @@ def _provider_detail(facts: Facts) -> tuple[dict[str, Any], str]:
         "environment": "Credential from the environment",
         "none": "",
     }
+    detail["chat_backend"] = config.agent.backend
+    detail["codex_model"] = config.codex.model
+    detail["codex_url"] = config.codex.base_url
+    if config.agent.backend == "codex":
+        detail["warning"] = None
+        return detail, f"Codex · {config.codex.model} · {config.codex.base_url or 'ChatGPT'}"
     summary = labels[credential]
     if summary:
         summary += f" · {config.agent.model} · effort {config.agent.effort}"
@@ -1098,7 +1104,7 @@ def derive(facts: Facts) -> list[Step]:
         elif step_id == STEP_PROVIDER:
             detail, summary = _provider_detail(facts)
             done = bool(
-                config.effective_api_key or config.provider.is_bedrock
+                config.agent.backend == "codex" or config.effective_api_key or config.provider.is_bedrock
                 or config.proxy.enabled or config.claude_oauth_token
                 or facts.env_credential or (STEP_PROVIDER in answered)
             )
@@ -1133,27 +1139,31 @@ def derive(facts: Facts) -> list[Step]:
             detail = {
                 "backend": config.memory.backend,
                 "openai_api_key": key,
-                "embeddings_chosen": bool(config.openai_api_key),
+                "embeddings_chosen": config.embeddings_enabled,
+                "llm_provider": config.memory.llm_provider,
+                "llm_model": config.memory.llm_model,
+                "llm_base_url": config.memory.llm_base_url,
+                "embedding_base_url": config.memory.embedding_base_url,
                 "embed_model": config.memory.embed_model or "text-embedding-3-small",
             }
             # Loom embeds and recalls on its side: nothing to set up here.
             loom = config.memory.backend == "loom"
             if loom:
                 summary = "Kept in Loom"
-            elif config.openai_api_key:
+            elif config.embeddings_enabled and config.memory.embedding_base_url:
+                summary = f"{detail['embed_model']} · vector search on"
+            elif config.embeddings_enabled:
                 summary = f"OpenAI key (…{key['last4']}) · vector search on" if key["last4"] else "OpenAI key · vector search on"
             elif STEP_MEMORY in answered:
                 summary = "LLM-ranked recall (chosen)"
             else:
                 summary = ""
-            done = bool(loom or config.openai_api_key or STEP_MEMORY in answered)
+            done = bool(loom or config.embeddings_enabled or STEP_MEMORY in answered)
             if done:
                 status = STATUS_DONE
             elif locked:
                 status, blocked_reason, blocked_kind = _lockdown(_LOCKDOWN_CONFIG_STEP)
             elif keyless:
-                # The only thing this step stores is an OpenAI key; without
-                # one recall is LLM-ranked, which needs no answer.
                 status, blocked_reason, blocked_kind = _policy()
             else:
                 status = _skipped_or_pending(step_id, facts)

@@ -167,7 +167,18 @@ export type SetupProviderType = 'anthropic' | 'oauth' | 'host_login' | 'bedrock'
 export type SetupCredential =
   | 'bedrock' | 'proxy' | 'api_key' | 'oauth_token' | 'environment' | 'none';
 
+export interface ModelConnection {
+  role: 'chat' | 'memory' | 'embedding';
+  provider: 'chatgpt' | 'endpoint' | 'off' | 'default';
+  model: string;
+  base_url: string;
+  api_key?: string;
+}
+
 export interface SetupProviderDetail {
+  chat_backend?: string;
+  codex_url?: string;
+  codex_model?: string;
   type: SetupProviderType | string;
   credential: SetupCredential;
   /**
@@ -230,6 +241,10 @@ export interface SetupProfileDetail {
 }
 
 export interface SetupMemoryDetail {
+  llm_provider?: string;
+  llm_model?: string;
+  llm_base_url?: string;
+  embedding_base_url?: string;
   /** `memory.backend`: under `loom` there is nothing to set up here. */
   backend?: string;
   openai_api_key: SecretOut;
@@ -1317,6 +1332,16 @@ export const api = {
     request<HostLogin>(`/setup/provider/host-login${refresh ? '?refresh=1' : ''}`),
 
   setupModels: () => request<SetupModelsResponse>('/setup/models'),
+
+  startCodexLogin: () => request<{ signed_in: boolean; url?: string; code?: string }>('/setup/codex/login', {
+    method: 'POST', body: '{}',
+  }),
+  saveModelConnections: (body: ModelConnection[]) => request<SetupState>('/setup/model-connections', {
+    method: 'PUT', body: JSON.stringify(body),
+  }),
+  testModelConnection: (body: ModelConnection) => request<SimpleTestResult>('/setup/model-connections/test', {
+    method: 'POST', body: JSON.stringify(body),
+  }),
 
   setupMemoryTest: (body: { openai_api_key: string }) =>
     request<SimpleTestResult>('/setup/memory/test', {

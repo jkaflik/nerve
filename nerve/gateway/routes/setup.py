@@ -29,11 +29,11 @@ import weakref
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from nerve import onboarding as onboarding_flow
@@ -48,7 +48,7 @@ from nerve import (
     setup_state,
     setup_telegram_login,
 )
-from nerve.config import DEFAULT_MODEL, NerveConfig, default_timezone, get_config
+from nerve.config import _checked_http_url, DEFAULT_MODEL, NerveConfig, default_timezone, get_config
 from nerve.config_reload import reload_all, reload_failures
 from nerve.db.accounts import AccountError, NotClaimableError, UsernameTakenError
 from nerve.gateway.auth import (
@@ -1450,6 +1450,8 @@ async def set_provider(req: ProviderRequest, actor: Actor = Depends(require_pers
         ):
             pass  # the geo-prefixed default from the builders is what lands
 
+        if kind and config.agent.backend == "codex":
+            secret["agent.backend"] = "claude"
         _write(ctx, machine=machine, portable=portable, secret=secret, shadowed=shadowed)
         if secret or kind == "bedrock" or (kind is not None and was_bedrock != (kind == "bedrock")):
             # The remembered test described a candidate credential; the saved
@@ -1659,6 +1661,206 @@ _LOOM_MEMORY_REFUSAL = "Memory is kept in Loom on this instance: there is nothin
 def _refuse_loom_memory(ctx: Any) -> None:
     if ctx.config.memory.backend == "loom":
         raise HTTPException(status_code=409, detail=_LOOM_MEMORY_REFUSAL)
+
+
+# Keep the login app-server alive to exchange the one-time code and write the
+# refresh token into CODEX_HOME. The wizard only ever sees the user code.
+_device_login: tuple[str, dict, asyncio.Task] | None = None
+
+
+async def _await_device_login(transport, login_id: str) -> None:
+    global _device_login
+    try:
+        async with asyncio.timeout(15 * 60):
+            while True:
+                event = await transport.notifications.get()
+                if event["method"] == "__transport_died__" or (
+                    event["method"] == "account/login/completed" and event["params"].get("loginId") == login_id
+                ):
+                    return
+    except TimeoutError:
+        pass
+    finally:
+        await transport.close()
+        _device_login = None
+
+
+@router.post("/api/setup/codex/login")
+async def start_codex_login(response: Response, actor: Actor = Depends(require_person)):
+    from urllib.parse import urlsplit
+    from nerve.agent.backends.codex.appserver import CodexAppServerClient
+
+    global _device_login
+    ctx = await _context(actor)
+    _require_claimed(ctx)
+    _require_writable(ctx)
+    _refuse_without_local_secrets(ctx)
+    response.headers["Cache-Control"] = "no-store"
+    async with _loop_lock("codex-login"):
+        if _device_login:
+            owner, challenge, _ = _device_login
+            if owner != actor.actor_id:
+                raise HTTPException(status_code=409, detail="Another person is signing in to Codex.")
+            return challenge
+        codex = ctx.config.codex
+        home = Path(codex.home_dir).expanduser()
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        env = {name: os.environ[name] for name in ("PATH", "HOME", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE") if name in os.environ}
+
+        async def decline(method, params):
+            return {"decision": "decline"}
+
+        transport = CodexAppServerClient(bin_path=codex.bin_path, cwd=str(home), env={**env, "CODEX_HOME": str(home)},
+                                         server_request_handler=decline, request_timeout=20)
+        try:
+            await transport.start()
+            account = await transport.request("account/read", {})
+            if (account.get("account") or {}).get("type") == "chatgpt":
+                return {"signed_in": True}
+            result = await transport.request("account/login/start", {"type": "chatgptDeviceCode"})
+            url = urlsplit(result["verificationUrl"])
+            if url.scheme != "https" or url.netloc != "auth.openai.com":
+                raise ValueError("Unexpected device verification host")
+            challenge = {"signed_in": False, "url": url.geturl(), "code": result["userCode"]}
+            task = asyncio.create_task(_await_device_login(transport, result["loginId"]))
+            _device_login = (actor.actor_id, challenge, task)
+            return challenge
+        except Exception:
+            raise HTTPException(status_code=502, detail="Codex could not start ChatGPT device sign-in on this server.") from None
+        finally:
+            if _device_login is None:
+                await transport.close()
+
+
+class ModelConnection(BaseModel):
+    role: Literal["chat", "memory", "embedding"]
+    provider: Literal["chatgpt", "endpoint", "default", "off"]
+    model: str = Field(default="", max_length=256)
+    base_url: str = Field(default="", max_length=2048)
+    api_key: str | None = Field(default=None, max_length=8192)
+
+
+def _connection(ctx: _Context, req: ModelConnection) -> tuple[dict, str, str]:
+    """Resolve against this role's endpoint only, for both saving and testing."""
+    config = ctx.config
+    if req.role != "chat":
+        _refuse_loom_memory(ctx)
+        _refuse_without_local_secrets(ctx)
+    if any("${" in value for value in (req.base_url, req.model, req.api_key or "")):
+        raise SetupFieldError("provider", "Enter literal connection settings.")
+    if req.role == "embedding" and config.openai_api_key and not config.memory.embedding_base_url:
+        _refuse_managed(ctx, "openai_api_key", "api_key")
+    if req.provider == "default" and req.role == "memory":
+        return {"memory.llm_provider": "default", "memory.llm_model": req.model.strip()}, "", ""
+    if req.provider == "off" and req.role == "embedding":
+        return {"memory.embeddings_enabled": False}, "", ""
+    if req.provider not in ("chatgpt", "endpoint") or (req.role == "embedding" and req.provider != "endpoint"):
+        raise SetupFieldError("provider", "Unsupported provider for this role.")
+    try:
+        url = _checked_http_url(req.base_url, "base_url") if req.provider == "endpoint" else ""
+    except ValueError as exc:
+        raise SetupFieldError("base_url", str(exc)) from None
+    if req.provider == "endpoint" and not url:
+        raise SetupFieldError("base_url", "Enter the endpoint URL including its version path.")
+    model = req.model.strip()
+    if not model or model.startswith("-") or any(ord(c) < 32 for c in model):
+        raise SetupFieldError("model", "Enter a model ID.")
+    if req.role == "chat":
+        old_url, old_key = config.codex.base_url, config.codex.api_key
+        key_path = "codex.api_key"
+        values = {"agent.backend": "codex", "codex.model": model, "codex.base_url": url, "codex.auth": "chatgpt"}
+    elif req.role == "memory":
+        old_url, old_key = config.memory.llm_base_url, config.memory.llm_api_key
+        key_path = "memory.llm_api_key"
+        values = {"memory.llm_provider": "openai" if url else "chatgpt", "memory.llm_model": model, "memory.llm_base_url": url}
+    else:
+        old_url, old_key = config.memory.embedding_base_url, config.memory.embedding_api_key
+        key_path = "memory.embedding_api_key"
+        values = {"memory.embeddings_enabled": True, "memory.embedding_base_url": url, "memory.embed_model": model}
+    key = old_key if url and url == old_url else ""
+    if req.api_key is not None:
+        key = req.api_key.strip() if url else ""
+    if key != old_key or url != old_url:
+        _refuse_managed(ctx, key_path, "api_key")
+        if key:
+            _refuse_without_local_secrets(ctx, "api_key")
+        # Empty masks a key from a lower layer. Bind URL and key in one atomic write.
+        values[key_path] = key
+    return values, url, key
+
+
+@router.put("/api/setup/model-connections")
+async def save_model_connections(requests: list[ModelConnection], actor: Actor = Depends(require_person)):
+    async with _loop_lock("state"):
+        ctx = await _context(actor)
+        _require_claimed(ctx)
+        _require_writable(ctx)
+        roles = [req.role for req in requests]
+        if not roles or len(roles) != len(set(roles)) or ("chat" in roles and len(roles) != 1):
+            raise SetupFieldError("role", "Save the chat or memory step separately.")
+        values = {}
+        for req in requests:
+            values.update(_connection(ctx, req)[0])
+        _write(ctx, secret=values)
+        step = STEP_PROVIDER if "chat" in roles else STEP_MEMORY
+        return await _finish_mutation(ctx, step=step, answered=True)
+
+
+@router.post("/api/setup/model-connections/test")
+async def test_model_connection(req: ModelConnection, actor: Actor = Depends(require_person)):
+    ctx = await _context(actor)
+    _require_claimed(ctx)
+    _require_writable(ctx)
+    _, url, key = _connection(ctx, req)
+    try:
+        return await setup_checks.run_async(lambda: _probe_connection(ctx.config, req, url, key), timeout=125)
+    except setup_checks.Busy:
+        raise HTTPException(status_code=429, detail=_BUSY) from None
+    except TimeoutError:
+        return {"ok": False, "detail": "Connection test timed out."}
+
+
+async def _probe_connection(config: NerveConfig, req: ModelConnection, url: str, key: str) -> dict:
+    import httpx
+    import json
+    from nerve.memory.codex_client import CodexMemoryClient
+
+    model = req.model.strip()
+    try:
+        if req.provider == "chatgpt":
+            text, _ = await CodexMemoryClient(config.codex, model).chat("Reply with OK.")
+            ok = bool(text)
+        elif req.provider == "endpoint":
+            headers = {"Authorization": f"Bearer {key}"} if key else {}
+            async with httpx.AsyncClient(timeout=45, headers=headers) as client:
+                if req.role == "chat":
+                    async with client.stream("POST", url + "/responses", json={"model": model, "input": "Reply with OK.", "stream": True}) as response:
+                        response.raise_for_status()
+                        ok = False
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            payload = line[5:].strip()
+                            if payload == "[DONE]":
+                                break
+                            if payload and json.loads(payload).get("type") == "response.completed":
+                                ok = True
+                                break
+                elif req.role == "memory":
+                    response = await client.post(url + "/chat/completions", json={"model": model, "messages": [{"role": "user", "content": "Reply with OK."}]})
+                    response.raise_for_status()
+                    ok = bool(response.json()["choices"][0]["message"]["content"])
+                else:
+                    response = await client.post(url + "/embeddings", json={"model": model, "input": ["connection test"]})
+                    response.raise_for_status()
+                    ok = bool(response.json()["data"][0]["embedding"])
+        else:
+            raise SetupFieldError("provider", "Select an endpoint or ChatGPT to test.")
+    except httpx.HTTPStatusError as exc:
+        return {"ok": False, "detail": f"The endpoint returned HTTP {exc.response.status_code}. Check the model ID and credentials."}
+    except (httpx.HTTPError, RuntimeError, OSError, ValueError, IndexError, KeyError, AttributeError, TypeError):
+        ok = False
+    return {"ok": ok, "detail": "Model responded." if ok else "Model did not respond. Check the endpoint, model ID and credentials or Codex login."}
 
 
 @router.put("/api/setup/memory")
@@ -2785,7 +2987,7 @@ async def finish(actor: Actor = Depends(require_person)):
             # autonomous onboarding.
             try:
                 deps = get_deps()
-                if restart or not facts.config.credential_available() or deps.engine is None:
+                if restart or not facts.config.chat_provider_available() or deps.engine is None:
                     await onboarding_flow.request(deps.db, facts.workspace, actor_id=actor.actor_id)
                 else:
                     state = await onboarding_flow.start(

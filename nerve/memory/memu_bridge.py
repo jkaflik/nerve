@@ -34,6 +34,7 @@ from nerve import paths
 from nerve.config import ANTHROPIC_CLIENT_OPTIONS, NerveConfig
 from nerve.inference_principal import system_inference_headers
 from nerve.memory.backend import MemoryBackendUnavailable
+from nerve.memory.codex_client import CodexMemoryClient
 from nerve.observability.langfuse import attributes as lf_attrs
 from nerve.utils.llm import response_text
 
@@ -838,6 +839,10 @@ class MemUMetrics:
                 for op in self.in_flight.values()
             ],
         }
+
+
+async def _remove_placeholder_auth(request):
+    request.headers.pop("authorization", None)
 
 
 class MemUBridge:
@@ -1693,7 +1698,7 @@ class MemUBridge:
             # memU's OpenAISDKClient can't talk to Bedrock, so we:
             # 1. Pass a placeholder base_url so LLMConfig validation passes
             # 2. After MemoryService init, inject _BedrockLLMClient instances
-            is_bedrock = self.config.provider.is_bedrock
+            is_bedrock = self.config.provider.is_bedrock and self.config.memory.llm_provider == "default"
 
             # For Bedrock we still need a base_url that passes validation
             # inside memU's LLMConfig.  It will never be used because we
@@ -1704,6 +1709,10 @@ class MemUBridge:
             # memU's validation on an instance that has no provider yet.
             chat_api_key = self.config.resolve_anthropic_api_key() or "placeholder"
 
+            if self.config.memory.llm_provider == "openai":
+                chat_base_url = self.config.memory.llm_base_url
+                chat_api_key = self.config.memory.llm_api_key or "unused"
+
             llm_profiles: dict[str, Any] = {
                 "default": {
                     "base_url": chat_base_url,
@@ -1713,10 +1722,10 @@ class MemUBridge:
                 },
             }
 
-            if self.config.openai_api_key:
+            if self.config.embeddings_enabled:
                 llm_profiles["embedding"] = {
-                    "base_url": "https://api.openai.com/v1",
-                    "api_key": self.config.openai_api_key,
+                    "base_url": self.config.memory.embedding_base_url or "https://api.openai.com/v1",
+                    "api_key": (self.config.memory.embedding_api_key or "unused") if self.config.memory.embedding_base_url else self.config.openai_api_key,
                     "embed_model": self.config.memory.embed_model,
                     "client_backend": "sdk",
                 }
@@ -1771,7 +1780,7 @@ class MemUBridge:
                     # work goes through Anthropic — use Haiku for extraction
                     # too to avoid saturating the rate-limit budget.
                     "memory_extract_llm_profile": (
-                        fast_profile if not self.config.openai_api_key
+                        fast_profile if not self.config.embeddings_enabled
                         else memorize_profile
                     ),
                     "category_update_llm_profile": fast_profile,
@@ -1799,14 +1808,14 @@ class MemUBridge:
                     },
                 },
                 retrieve_config={
-                    "method": "llm" if not self.config.openai_api_key else "rag",
+                    "method": "llm" if not self.config.embeddings_enabled else "rag",
                     "route_intention": False,
                     "sufficiency_check": False,
                     "resource": {"enabled": False},
                     # Use Haiku for LLM-based ranking — cheaper and avoids
                     # sharing Sonnet's rate-limit budget with the main agent.
                     **({"llm_ranking_llm_profile": fast_profile}
-                       if not self.config.openai_api_key else {}),
+                       if not self.config.embeddings_enabled else {}),
                 },
             )
             self._available = True
@@ -1836,10 +1845,14 @@ class MemUBridge:
             # Bedrock-backed clients, or give the OpenAI clients the
             # principal header.  Must happen before any LLM call
             # (warmup, category sync, etc.).
-            if is_bedrock:
+            if self.config.memory.llm_provider == "chatgpt":
+                self._inject_codex_clients()
+            elif is_bedrock:
                 self._inject_bedrock_clients()
             else:
                 self._name_system_principal()
+
+            self._configure_endpoint_auth()
 
             await self._ensure_categories()
 
@@ -1868,7 +1881,7 @@ class MemUBridge:
             # memorize pipeline's "categorize_items" step with one that
             # stores items and resources with embedding=None.  This
             # avoids KeyError on the missing "embedding" LLM profile.
-            if not self.config.openai_api_key:
+            if not self.config.embeddings_enabled:
                 from memu.workflow.step import WorkflowStep as _WfStep
 
                 _svc = self._service
@@ -1971,7 +1984,7 @@ class MemUBridge:
             # would otherwise make three 401s against the API on every boot.
             warm_profiles = (
                 ("memorize", "fast", "default")
-                if self.config.credential_available() else ()
+                if (self.config.memory.llm_provider != "default" or self.config.credential_available()) else ()
             )
             if not warm_profiles:
                 logger.info(
@@ -2238,6 +2251,11 @@ class MemUBridge:
             default_headers=system_inference_headers(),
         )
 
+    def _inject_codex_clients(self) -> None:
+        for name, profile in self._service.llm_profiles.profiles.items():
+            if name != "embedding":
+                self._service._llm_clients[name] = CodexMemoryClient(self.config.codex, profile.chat_model)
+
     def _inject_bedrock_clients(self) -> None:
         """Replace placeholder OpenAISDKClient instances with Bedrock clients.
 
@@ -2255,6 +2273,20 @@ class MemUBridge:
         for name, model in profiles_to_replace.items():
             self._service._llm_clients[name] = self._make_bedrock_client(model)
             logger.info("Injected Bedrock LLM client for profile '%s' (model=%s)", name, model)
+
+    def _configure_endpoint_auth(self) -> None:
+        """memU requires a nonempty SDK key; a keyless endpoint must receive no bearer."""
+        memory = self.config.memory
+        for name in self._service.llm_profiles.profiles:
+            if name == "embedding":
+                keyless = memory.embedding_base_url and not memory.embedding_api_key
+            else:
+                keyless = memory.llm_provider == "openai" and not memory.llm_api_key
+            if keyless:
+                client = self._service._get_llm_base_client(name)
+                hooks = client.client._client.event_hooks["request"]
+                if _remove_placeholder_auth not in hooks:
+                    hooks.append(_remove_placeholder_auth)
 
     def _name_system_principal(self) -> None:
         """Make memU's OpenAI chat clients name the system actor.
@@ -2502,7 +2534,7 @@ class MemUBridge:
         client so _get_llm_base_client() creates a new one, then re-apply
         per-call timeouts.
         """
-        is_bedrock = self.config.provider.is_bedrock
+        is_bedrock = self.config.provider.is_bedrock and self.config.memory.llm_provider == "default"
 
         # Probe API health before resetting — helps diagnose whether the
         # issue is model-specific throttling vs. API-wide outage.
@@ -2537,10 +2569,14 @@ class MemUBridge:
         # For Bedrock, re-inject fresh Bedrock clients (memU's default
         # _get_llm_base_client would recreate broken OpenAISDK ones).
         # memU recreates the OpenAI clients without the principal header.
-        if is_bedrock:
+        if self.config.memory.llm_provider == "chatgpt":
+            self._inject_codex_clients()
+        elif is_bedrock:
             self._inject_bedrock_clients()
         else:
             self._name_system_principal()
+
+        self._configure_endpoint_auth()
 
         # Re-apply per-call timeouts on the fresh clients
         self._instrument_llm_timeouts()
@@ -2945,6 +2981,22 @@ class MemUBridge:
         self._anthropic_client = self.config.create_anthropic_client(timeout=60.0)
         return self._anthropic_client
 
+    def _memory_text(self, model: str, prompt: str) -> str:
+        memory = self.config.memory
+        if memory.llm_provider == "chatgpt":
+            return CodexMemoryClient(self.config.codex, model).complete(prompt)
+        if memory.llm_provider == "openai":
+            from openai import OpenAI, omit
+            with OpenAI(base_url=memory.llm_base_url, api_key=memory.llm_api_key or "unused") as client:
+                result = client.chat.completions.create(
+                    model=model, messages=[{"role": "user", "content": prompt}],
+                    extra_headers={} if memory.llm_api_key else {"Authorization": omit},
+                )
+                return result.choices[0].message.content or ""
+        return response_text(self._get_anthropic_client().messages.create(
+            model=model, max_tokens=2048, messages=[{"role": "user", "content": prompt}],
+        ))
+
     def _resolve_dates_via_llm(
         self, items: list[tuple[str, str]], conversation_date: str,
     ) -> dict[str, str | None]:
@@ -2954,7 +3006,6 @@ class MemUBridge:
         Returns a dict mapping item_id -> resolved ISO date string or None.
         """
         model = self.config.memory.fast_model or self.config.memory.recall_model
-        client = self._get_anthropic_client()
 
         items_text = "\n".join(
             f"{i}. {summary}" for i, (_, summary) in enumerate(items)
@@ -2974,16 +3025,10 @@ class MemUBridge:
             f'[{{"happened_at": "YYYY-MM-DD"}}, {{"happened_at": null}}, ...]'
         )
 
-        response = client.messages.create(
-            model=model,
-            max_tokens=2048,
-            messages=[{"role": "user", "content": prompt}],
-        )
-
+        text = self._memory_text(model, prompt)
         result: dict[str, str | None] = {}
         try:
             import re
-            text = response_text(response)
             json_match = re.search(r"\[.*\]", text, re.DOTALL)
             if json_match:
                 parsed = json.loads(json_match.group())
@@ -3105,17 +3150,8 @@ class MemUBridge:
         """Synchronous Haiku call for knowledge filtering (runs in thread pool)."""
         import re as _re
 
-        client = self._get_anthropic_client()
-        response = client.messages.create(
-            model=model,
-            # Thinking counts toward max_tokens, and the 5.5 models think by
-            # default.
-            max_tokens=2048,
-            messages=[{"role": "user", "content": prompt}],
-        )
-
+        text = self._memory_text(model, prompt)
         try:
-            text = response_text(response)
             json_match = _re.search(r"\[.*?\]", text, _re.DOTALL)
             if json_match:
                 parsed = json.loads(json_match.group())
@@ -3148,7 +3184,7 @@ class MemUBridge:
         """
         if not self._available or not self._service:
             return []
-        if not self.config.credential_available():
+        if self.config.memory.llm_provider == "default" and not self.config.credential_available():
             # Quietly, once per process: a recall with no provider can only
             # fail, and failing on every turn is noise.
             if not getattr(self, "_said_no_credential", False):
@@ -3702,4 +3738,4 @@ class MemUBridge:
     @property
     def _has_embeddings(self) -> bool:
         """Whether an embedding provider (e.g. OpenAI) is configured."""
-        return bool(self.config.openai_api_key)
+        return self.config.embeddings_enabled
