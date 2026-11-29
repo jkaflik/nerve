@@ -46,6 +46,7 @@ from nerve.gateway.routes import (
     push,
     files,
     github,
+    linear,
     external_agents,
     prompt_rewrite,
     models,
@@ -81,6 +82,8 @@ def register_all_routes() -> APIRouter:
     router.include_router(auth.router)
     if local_accounts:
         router.include_router(accounts.router)
+        router.include_router(linear.router)
+        router.include_router(linear.public_router)
     router.include_router(actors.router)
     if local_accounts:
         router.include_router(setup.claim_router)

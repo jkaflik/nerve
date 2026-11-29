@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from nerve.agent.engine import AgentEngine
     from nerve.agent.tools import ToolContext, ToolRegistry
+    from nerve.channels.linear import LinearChannel
     from nerve.db import Database
     from nerve.external_agents.sync_service import SyncService
     from nerve.identity import Actor
@@ -30,6 +31,7 @@ class RouteDeps:
     # The gateway serves the sandbox document for the Preview tab
     # (``artifacts.preview``). It turns on no view and no widget.
     preview_serving: bool = False
+    linear_channel: "LinearChannel | None" = None
 
 
 def set_mcp_apps_serving(serving: bool) -> None:

@@ -270,6 +270,15 @@ class ChannelRouter:
             while pending := self._pending_batches.pop(session_id, None):
                 for turn in _turns_by_actor(pending):
                     try:
+                        ready = []
+                        for msg, fut in turn:
+                            if msg.begin_turn is None or msg.begin_turn(session_id):
+                                ready.append((msg, fut))
+                            elif not fut.done():
+                                fut.set_result("")
+                        if not ready:
+                            continue
+                        turn = ready
                         if len(turn) == 1:
                             response = await self._run_single(
                                 channel, turn[0][0], session_id,

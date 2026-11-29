@@ -32,6 +32,7 @@ TRIGGER_API = "api"
 TRIGGER_SLACK = "slack"
 TRIGGER_TELEGRAM = "telegram"
 TRIGGER_EMAIL = "email"
+TRIGGER_LINEAR = "linear"
 # Cron jobs and "Run later" with a delay.
 TRIGGER_CRON = "cron"
 # Plan implementation and planner sessions.
@@ -47,7 +48,7 @@ TRIGGER_SYSTEM = "system"
 TRIGGER_UNKNOWN = "unknown"
 
 TRIGGERS = frozenset({
-    TRIGGER_CHAT, TRIGGER_API, TRIGGER_SLACK, TRIGGER_TELEGRAM, TRIGGER_EMAIL,
+    TRIGGER_CHAT, TRIGGER_API, TRIGGER_SLACK, TRIGGER_TELEGRAM, TRIGGER_EMAIL, TRIGGER_LINEAR,
     TRIGGER_CRON, TRIGGER_PLAN, TRIGGER_WORKFLOW, TRIGGER_EXTERNAL,
     TRIGGER_SYSTEM, TRIGGER_UNKNOWN,
 })
@@ -71,6 +72,7 @@ _CHANNEL_TRIGGERS = {
     "slack": TRIGGER_SLACK,
     "telegram": TRIGGER_TELEGRAM,
     "email": TRIGGER_EMAIL,
+    "linear": TRIGGER_LINEAR,
 }
 
 # Other ``source`` values of a row without a better clue, to its trigger.
@@ -97,6 +99,7 @@ _LABELS = {
     TRIGGER_SLACK: "Started from Slack",
     TRIGGER_TELEGRAM: "Started from Telegram",
     TRIGGER_EMAIL: "Started from email",
+    TRIGGER_LINEAR: "Started from Linear",
     TRIGGER_CRON: "Started by a scheduled run",
     TRIGGER_PLAN: "Started by a plan",
     TRIGGER_WORKFLOW: "Started by a workflow run",
@@ -253,6 +256,8 @@ def origin_label(origin: Origin) -> str:
         return "Started from Slack"
     if trigger == TRIGGER_API and (hook := detail.get(DETAIL_HOOK)):
         return f"Started by webhook {hook}"
+    if trigger == TRIGGER_LINEAR and (issue := detail.get(DETAIL_CHANNEL_NAME)):
+        return f"Started from Linear · {issue}"
     if trigger == TRIGGER_CRON:
         if detail.get(DETAIL_RUN_LATER):
             return "Scheduled with Run later"

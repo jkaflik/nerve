@@ -293,6 +293,40 @@ export interface SetupSlackDetail {
 export interface SetupChannelsDetail {
   telegram: SetupTelegramDetail;
   slack: SetupSlackDetail;
+  linear_available?: boolean;
+}
+
+export interface LinearChannelStatus {
+  public_origin: string;
+  client_id: string;
+  client_secret_saved: boolean;
+  webhook_secret_saved: boolean;
+  oauth_callback_path: string;
+  webhook_path: string;
+  webhook_events: string[];
+  workspace: {
+    name: string;
+    generation: string;
+    needs_reauthorization: boolean;
+    last_webhook_at: string | null;
+  } | null;
+}
+
+export interface LinearAuthorization {
+  attempt: string;
+  url: string;
+}
+
+export interface LinearAuthorizationStatus {
+  status: 'pending' | 'processing' | 'cancelled' | 'succeeded' | 'error' | 'expired';
+  detail: string | null;
+}
+
+export interface LinearMember {
+  id: string;
+  name: string;
+  active: boolean;
+  enabled: boolean;
 }
 
 /** The Telegram account a message-sync session is signed in as. */
@@ -1366,6 +1400,26 @@ export const api = {
   setupSlackTest: (body: { bot_token: string; app_token: string }) =>
     request<SlackTestResult>('/setup/channels/slack/test', {
       method: 'POST', body: JSON.stringify(body),
+    }),
+
+  linearStatus: () => request<LinearChannelStatus>('/setup/channels/linear'),
+  linearSaveApp: (body: { public_origin: string; client_id: string; client_secret: string; webhook_secret: string }) =>
+    request<LinearChannelStatus>('/setup/channels/linear/app', { method: 'PUT', body: JSON.stringify(body) }),
+  linearConnect: () =>
+    request<LinearAuthorization>('/setup/channels/linear/authorize', { method: 'POST' }),
+  linearAuthorization: (attempt: string) =>
+    request<LinearAuthorizationStatus>(`/setup/channels/linear/authorize/${encodeURIComponent(attempt)}`),
+  linearCancel: (attempt: string) =>
+    request<LinearAuthorizationStatus>(`/setup/channels/linear/authorize/${encodeURIComponent(attempt)}`, { method: 'DELETE' }),
+  linearDisconnect: (generation: string) =>
+    request<{ revoked: boolean }>('/setup/channels/linear/disconnect', {
+      method: 'POST', body: JSON.stringify({ generation }),
+    }),
+  linearMembers: (generation: string) =>
+    request<LinearMember[]>(`/setup/channels/linear/members?generation=${encodeURIComponent(generation)}`),
+  linearSetMember: (id: string, generation: string, enabled: boolean) =>
+    request<{ enabled: boolean }>(`/setup/channels/linear/members/${encodeURIComponent(id)}`, {
+      method: 'PUT', body: JSON.stringify({ generation, enabled }),
     }),
 
   /** Pure read: never carries the code. */

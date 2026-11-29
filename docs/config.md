@@ -2036,6 +2036,44 @@ hosted channels did not start, it says that a restart is needed.
 
 `send_channel_message` cannot post through the email channel.
 
+## Linear
+
+The native Linear channel supports one workspace on a self-hosted Nerve
+instance that can store local secrets. An approved Linear member can mention
+`@Nerve` or delegate an issue to the app. Nerve acknowledges the request and
+replies in the Linear Agent Session. Follow-ups use the same Nerve session
+until it is archived or deleted. **Stop** interrupts the current Nerve turn.
+Ordinary issue comments do not start a turn.
+
+1. Open **Settings → Run setup again → Channels → Linear**. Enter the public
+   HTTPS origin of a reverse proxy or tunnel. Forward these two routes to the
+   Nerve gateway; the web UI and admin API can stay on a private address:
+   - `GET /linear/oauth/callback`
+   - `POST /linear/webhook`
+2. Click **Create Linear app** to open a prefilled private OAuth app in Linear.
+   Verify its callback and webhook URLs, and enable webhook delivery for
+   `AgentSessionEvent`, `OAuthAuthorization` and `PermissionChange`. In the
+   proxy, omit the OAuth callback query string from access logs.
+3. Save the app's Client ID, Client Secret and Webhook signing secret in Nerve.
+   Click **Connect Linear → Continue in Linear**, then authorize the workspace
+   as a Linear administrator. Nerve stores credentials in its private state
+   database; keep its backups private as well.
+4. Open **Manage members** and enable the people who can invoke Nerve. Access
+   starts off for every member. Nerve also checks the sender's current
+   membership in the issue's team on each request.
+5. Try an `@Nerve` mention and a follow-up in the Agent Session. **Refresh
+   status** shows the last verified webhook delivery. If the workspace is
+   authorized but no delivery arrives, check the webhook URL and delivery
+   status in Linear.
+
+**Reauthorize workspace** renews a connection without clearing member access.
+**Disconnect workspace** stops new requests, removes its member settings, and
+revokes the installation tokens in Linear. If Linear cannot confirm
+revocation, Nerve still disconnects locally and tells you to remove the
+authorization in Linear. Conversation history remains in Nerve. Verified
+deliveries queued before a restart can still run; an interrupted agent turn
+isn't replayed automatically.
+
 ## Notification delivery
 
 `notify`, `ask_user` and `propose_action` go to each channel in
@@ -2874,7 +2912,7 @@ its own model calls. The value is the kind of event that started the work:
 
 | Requests | Trigger |
 |---|---|
-| The model requests of an agent session | The session's `trigger`: `chat`, `api`, `slack`, `telegram`, `email`, `cron`, `plan`, `workflow`, `external`, `system` (the autonomous onboarding) or `unknown`. See `trigger` in [api.md](api.md#sessions) |
+| The model requests of an agent session | The session's `trigger`: `chat`, `api`, `slack`, `telegram`, `email`, `linear`, `cron`, `plan`, `workflow`, `external`, `system` (the autonomous onboarding) or `unknown`. See `trigger` in [api.md](api.md#sessions) |
 | Nerve's own model calls (the second row of the table above) | `system` |
 
 Nerve sets a session's trigger when it creates the session, from the code

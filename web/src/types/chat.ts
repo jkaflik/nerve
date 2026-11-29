@@ -134,7 +134,7 @@ export interface ChatMessage {
 /** The kind of event that started a session: a closed vocabulary that the
     server sets once, when it creates the session. */
 export type SessionTrigger =
-  | 'chat' | 'api' | 'slack' | 'telegram' | 'email' | 'cron' | 'plan'
+  | 'chat' | 'api' | 'slack' | 'telegram' | 'email' | 'linear' | 'cron' | 'plan'
   | 'workflow' | 'external' | 'system' | 'unknown';
 
 /** Details of where a session comes from. Each key is optional. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  Bot, Clock, GitBranch, Hammer, Mail, MessageSquare, Plug, Send, Slack, Workflow,
+  Bot, Clock, GitBranch, Hammer, ListTodo, Mail, MessageSquare, Plug, Send, Slack, Workflow,
 } from '../components/ui/icons';
 import type { SessionTrigger } from '../types/chat';
 import {
@@ -11,6 +11,7 @@ describe('origin icons', () => {
   it('has one icon for each trigger', () => {
     const expected: Record<SessionTrigger, unknown> = {
       chat: MessageSquare, api: Plug, slack: Slack, telegram: Send, email: Mail,
+      linear: ListTodo,
       cron: Clock, plan: Hammer, workflow: Workflow, external: Plug, system: Bot,
       unknown: MessageSquare,
     };

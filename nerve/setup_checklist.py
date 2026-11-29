@@ -305,6 +305,8 @@ class Facts:
     hosted_gateway: dict[str, Any] | None = None
     #: The Telethon session file for the Telegram message sync exists.
     telegram_session_present: bool = False
+    linear_available: bool = False
+    linear_workspace: str | None = None
 
 
 @dataclass
@@ -716,6 +718,7 @@ def _channels_detail(facts: Facts) -> tuple[dict[str, Any], str]:
         slack_app = mask(slack.app_token, sources.get("slack.app_token"))
         gateway = None
     detail = {
+        "linear_available": facts.linear_available,
         "telegram": {
             "enabled": bool(tg.enabled),
             "bot_token": mask(tg.bot_token, sources.get("telegram.bot_token")),
@@ -757,6 +760,8 @@ def _channels_detail(facts: Facts) -> tuple[dict[str, Any], str]:
         )
     elif slack.bot_token and slack.app_token:
         parts.append("Slack")
+    if facts.linear_workspace:
+        parts.append(f"Linear · {facts.linear_workspace}")
     return detail, " · ".join(parts)
 
 
@@ -1179,7 +1184,7 @@ def derive(facts: Facts) -> list[Step]:
             # one control.
             done = bool(
                 config.telegram.bot_token or (config.slack.bot_token and config.slack.app_token)
-                or config.slack.mode == "hosted"
+                or config.slack.mode == "hosted" or facts.linear_workspace
             )
             if done:
                 status = STATUS_DONE
