@@ -1688,7 +1688,7 @@ async def _await_device_login(transport, login_id: str) -> None:
 @router.post("/api/setup/codex/login")
 async def start_codex_login(response: Response, actor: Actor = Depends(require_person)):
     from urllib.parse import urlsplit
-    from nerve.agent.backends.codex.appserver import CodexAppServerClient
+    from nerve.agent.backends.codex.subscription import subscription_transport
 
     global _device_login
     ctx = await _context(actor)
@@ -1702,16 +1702,7 @@ async def start_codex_login(response: Response, actor: Actor = Depends(require_p
             if owner != actor.actor_id:
                 raise HTTPException(status_code=409, detail="Another person is signing in to Codex.")
             return challenge
-        codex = ctx.config.codex
-        home = Path(codex.home_dir).expanduser()
-        home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        env = {name: os.environ[name] for name in ("PATH", "HOME", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE") if name in os.environ}
-
-        async def decline(method, params):
-            return {"decision": "decline"}
-
-        transport = CodexAppServerClient(bin_path=codex.bin_path, cwd=str(home), env={**env, "CODEX_HOME": str(home)},
-                                         server_request_handler=decline, request_timeout=20)
+        transport = subscription_transport(ctx.config.codex)
         try:
             await transport.start()
             account = await transport.request("account/read", {})
@@ -1740,7 +1731,7 @@ class ModelConnection(BaseModel):
     api_key: str | None = Field(default=None, max_length=8192)
 
 
-def _connection(ctx: _Context, req: ModelConnection) -> tuple[dict, str, str]:
+def _connection(ctx: _Context, req: ModelConnection, *, require_model: bool = True) -> tuple[dict, str, str]:
     """Resolve against this role's endpoint only, for both saving and testing."""
     config = ctx.config
     if req.role != "chat":
@@ -1754,7 +1745,7 @@ def _connection(ctx: _Context, req: ModelConnection) -> tuple[dict, str, str]:
         return {"memory.llm_provider": "default", "memory.llm_model": req.model.strip()}, "", ""
     if req.provider == "off" and req.role == "embedding":
         return {"memory.embeddings_enabled": False}, "", ""
-    if req.provider not in ("chatgpt", "endpoint") or (req.role == "embedding" and req.provider != "endpoint"):
+    if req.provider not in ("chatgpt", "endpoint"):
         raise SetupFieldError("provider", "Unsupported provider for this role.")
     try:
         url = _checked_http_url(req.base_url, "base_url") if req.provider == "endpoint" else ""
@@ -1763,7 +1754,7 @@ def _connection(ctx: _Context, req: ModelConnection) -> tuple[dict, str, str]:
     if req.provider == "endpoint" and not url:
         raise SetupFieldError("base_url", "Enter the endpoint URL including its version path.")
     model = req.model.strip()
-    if not model or model.startswith("-") or any(ord(c) < 32 for c in model):
+    if (require_model and not model) or model.startswith("-") or any(ord(c) < 32 for c in model):
         raise SetupFieldError("model", "Enter a model ID.")
     if req.role == "chat":
         old_url, old_key = config.codex.base_url, config.codex.api_key
@@ -1774,9 +1765,18 @@ def _connection(ctx: _Context, req: ModelConnection) -> tuple[dict, str, str]:
         key_path = "memory.llm_api_key"
         values = {"memory.llm_provider": "openai" if url else "chatgpt", "memory.llm_model": model, "memory.llm_base_url": url}
     else:
+        if req.provider == "chatgpt":
+            # Keep the custom endpoint credentials bound to their URL so the
+            # operator can switch back; this provider never reads either.
+            return {
+                "memory.embedding_provider": "chatgpt",
+                "memory.embeddings_enabled": True,
+                "memory.embed_model": model,
+            }, "", ""
         old_url, old_key = config.memory.embedding_base_url, config.memory.embedding_api_key
         key_path = "memory.embedding_api_key"
-        values = {"memory.embeddings_enabled": True, "memory.embedding_base_url": url, "memory.embed_model": model}
+        values = {"memory.embedding_provider": "openai", "memory.embeddings_enabled": True,
+                  "memory.embedding_base_url": url, "memory.embed_model": model}
     key = old_key if url and url == old_url else ""
     if req.api_key is not None:
         key = req.api_key.strip() if url else ""
@@ -1820,14 +1820,58 @@ async def test_model_connection(req: ModelConnection, actor: Actor = Depends(req
         return {"ok": False, "detail": "Connection test timed out."}
 
 
+@router.post("/api/setup/model-connections/models")
+async def connection_models(req: ModelConnection, actor: Actor = Depends(require_person)):
+    import httpx
+    from nerve.agent.backends.base import TransportDiedError
+    from nerve.agent.backends.codex.appserver import CodexRpcError
+    from nerve.agent.backends.codex.subscription import subscription_models
+
+    ctx = await _context(actor)
+    _require_claimed(ctx)
+    _require_writable(ctx)
+    _, url, key = _connection(ctx, req, require_model=False)
+
+    async def discover():
+        if req.provider == "chatgpt":
+            return await subscription_models(ctx.config.codex, embeddings=req.role == "embedding")
+        if req.provider != "endpoint":
+            return {"models": []}
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        async with httpx.AsyncClient(timeout=10, headers=headers) as client:
+            response = await client.get(url + "/models")
+            response.raise_for_status()
+            models = [
+                {"id": entry["id"], "label": entry["id"]}
+                for entry in response.json()["data"]
+                if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]
+            ]
+        return {"models": sorted(models, key=lambda model: model["id"])}
+
+    try:
+        return await setup_checks.run_async(discover, timeout=35)
+    except setup_checks.Busy:
+        raise HTTPException(status_code=429, detail=_BUSY) from None
+    except (CodexRpcError, TransportDiedError, httpx.HTTPError, OSError, TimeoutError, ValueError, KeyError, TypeError):
+        return {"models": [], "unavailable": True}
+
+
 async def _probe_connection(config: NerveConfig, req: ModelConnection, url: str, key: str) -> dict:
     import httpx
     import json
+    from nerve.agent.backends.codex.subscription import CodexEmbeddingClient
     from nerve.memory.codex_client import CodexMemoryClient
 
     model = req.model.strip()
     try:
-        if req.provider == "chatgpt":
+        if req.provider == "chatgpt" and req.role == "embedding":
+            client = CodexEmbeddingClient(config.codex, model)
+            try:
+                vectors, _ = await client.embed(["connection test"])
+                ok = bool(vectors[0])
+            finally:
+                await client.close()
+        elif req.provider == "chatgpt":
             text, _ = await CodexMemoryClient(config.codex, model).chat("Reply with OK.")
             ok = bool(text)
         elif req.provider == "endpoint":

@@ -213,7 +213,8 @@ ETAG_FIELDS: dict[str, tuple[str, ...]] = {
         "language", "agent_name", "agent_emoji", "about_set", "user_md_pristine",
         "identity_md_pristine",
     ),
-    STEP_MEMORY: ("backend", "openai_api_key", "embeddings_chosen", "embed_model", "llm_provider", "llm_model", "llm_base_url", "embedding_base_url"),
+    STEP_MEMORY: ("backend", "openai_api_key", "embeddings_chosen", "embed_model", "llm_provider",
+                  "llm_model", "llm_base_url", "embedding_provider", "embedding_base_url"),
     STEP_CHANNELS: (
         "telegram.enabled", "telegram.bot_token", "telegram.dm_policy",
         "slack.enabled", "slack.mode", "slack.bot_token", "slack.app_token",
@@ -1143,6 +1144,7 @@ def derive(facts: Facts) -> list[Step]:
                 "llm_provider": config.memory.llm_provider,
                 "llm_model": config.memory.llm_model,
                 "llm_base_url": config.memory.llm_base_url,
+                "embedding_provider": config.memory.embedding_provider,
                 "embedding_base_url": config.memory.embedding_base_url,
                 "embed_model": config.memory.embed_model or "text-embedding-3-small",
             }
@@ -1150,7 +1152,9 @@ def derive(facts: Facts) -> list[Step]:
             loom = config.memory.backend == "loom"
             if loom:
                 summary = "Kept in Loom"
-            elif config.embeddings_enabled and config.memory.embedding_base_url:
+            elif config.embeddings_enabled and (
+                config.memory.embedding_base_url or config.memory.embedding_provider == "chatgpt"
+            ):
                 summary = f"{detail['embed_model']} · vector search on"
             elif config.embeddings_enabled:
                 summary = f"OpenAI key (…{key['last4']}) · vector search on" if key["last4"] else "OpenAI key · vector search on"

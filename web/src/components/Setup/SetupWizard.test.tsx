@@ -26,6 +26,7 @@ vi.mock('../../api/client', async () => {
       setupMemoryTest: vi.fn(),
       testModelConnection: vi.fn(),
       saveModelConnections: vi.fn(),
+      connectionModels: vi.fn(),
       setupTelegramTest: vi.fn(),
       setupSlackTest: vi.fn(),
       setupPairing: vi.fn(),
@@ -912,23 +913,54 @@ describe('forms open on server values and send the right payload', () => {
 
   it('tests subscription memory and saves it alongside a keyless embedding endpoint', async () => {
     current = withStep(makeState(), step('memory', {}, { llm_provider: 'default', embed_model: 'embed-A' }));
+    m(api.connectionModels).mockImplementation(async ({ role }) => role === 'embedding'
+      ? { models: [{ id: 'other-embedding', label: 'Other embedding' }] }
+      : { signed_in: true, models: [{ id: 'memory-B', label: 'Memory B' }] });
     m(api.testModelConnection).mockResolvedValue({ ok: true, detail: 'Model responded.' });
     m(api.saveModelConnections).mockResolvedValue(current);
     renderAt('/setup/memory');
     await heading('Memory');
     const memory = within(screen.getByRole('group', { name: 'Memory model' }));
-    await userEvent.selectOptions(memory.getByRole('combobox'), 'chatgpt');
-    await userEvent.type(memory.getByLabelText('Model ID'), 'memory-B');
+    await userEvent.click(memory.getByRole('radio', { name: /ChatGPT subscription/ }));
+    await userEvent.selectOptions(await memory.findByLabelText('Model'), 'memory-B');
     await userEvent.click(memory.getByRole('button', { name: 'Test memory model' }));
     expect(api.testModelConnection).toHaveBeenCalledWith(expect.objectContaining({ role: 'memory', provider: 'chatgpt', model: 'memory-B' }));
     const embedding = within(screen.getByRole('group', { name: 'Embeddings' }));
-    await userEvent.selectOptions(embedding.getByRole('combobox'), 'endpoint');
+    await userEvent.click(embedding.getByRole('radio', { name: /Embedding endpoint/ }));
     await userEvent.clear(embedding.getByLabelText('Base URL'));
     await userEvent.type(embedding.getByLabelText('Base URL'), 'http://proxy.local/v1');
+    await userEvent.click(embedding.getByRole('button', { name: 'Load models' }));
+    expect(await embedding.findByRole('option', { name: 'Other embedding' })).toBeInTheDocument();
+    await userEvent.click(embedding.getByRole('button', { name: 'Enter a custom model ID' }));
+    expect(embedding.getByLabelText('Model ID')).toHaveValue('embed-A');
     await userEvent.click(continueButton());
     expect(api.saveModelConnections).toHaveBeenCalledWith([
       expect.objectContaining({ role: 'memory', provider: 'chatgpt', model: 'memory-B' }),
       expect.objectContaining({ role: 'embedding', model: 'embed-A', base_url: 'http://proxy.local/v1' }),
+    ]);
+  });
+
+  it('offers independent embedding models from the same ChatGPT sign-in', async () => {
+    current = withStep(makeState(), step('memory', {}, {
+      llm_provider: 'chatgpt', llm_model: 'memory-B', embed_model: 'text-embedding-3-small',
+    }));
+    m(api.connectionModels).mockImplementation(async ({ role }) => ({
+      signed_in: true,
+      models: role === 'embedding'
+        ? [{ id: 'text-embedding-3-small', label: 'Small' }, { id: 'text-embedding-3-large', label: 'Large' }]
+        : [{ id: 'memory-B', label: 'Memory B' }],
+    }));
+    m(api.saveModelConnections).mockResolvedValue(current);
+    renderAt('/setup/memory');
+    await heading('Memory');
+    const embeddings = within(screen.getByRole('group', { name: 'Embeddings' }));
+    await userEvent.click(embeddings.getByRole('radio', { name: /ChatGPT subscription/ }));
+    await userEvent.selectOptions(await embeddings.findByLabelText('Model'), 'text-embedding-3-large');
+    expect(embeddings.queryByRole('button', { name: 'Sign in with ChatGPT' })).not.toBeInTheDocument();
+    await userEvent.click(continueButton());
+    expect(api.saveModelConnections).toHaveBeenCalledWith([
+      expect.objectContaining({ role: 'memory', provider: 'chatgpt', model: 'memory-B' }),
+      expect.objectContaining({ role: 'embedding', provider: 'chatgpt', model: 'text-embedding-3-large' }),
     ]);
   });
 

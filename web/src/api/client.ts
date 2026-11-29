@@ -175,6 +175,12 @@ export interface ModelConnection {
   api_key?: string;
 }
 
+export interface ConnectionModels {
+  models: { id: string; label: string }[];
+  signed_in?: boolean;
+  unavailable?: boolean;
+}
+
 export interface SetupProviderDetail {
   chat_backend?: string;
   codex_url?: string;
@@ -244,6 +250,7 @@ export interface SetupMemoryDetail {
   llm_provider?: string;
   llm_model?: string;
   llm_base_url?: string;
+  embedding_provider?: string;
   embedding_base_url?: string;
   /** `memory.backend`: under `loom` there is nothing to set up here. */
   backend?: string;
@@ -1342,6 +1349,9 @@ export const api = {
   testModelConnection: (body: ModelConnection) => request<SimpleTestResult>('/setup/model-connections/test', {
     method: 'POST', body: JSON.stringify(body),
   }),
+  connectionModels: (body: ModelConnection, signal?: AbortSignal) => request<ConnectionModels>(
+    '/setup/model-connections/models', { method: 'POST', body: JSON.stringify(body), signal },
+  ),
 
   setupMemoryTest: (body: { openai_api_key: string }) =>
     request<SimpleTestResult>('/setup/memory/test', {

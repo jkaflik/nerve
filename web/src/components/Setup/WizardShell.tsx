@@ -17,7 +17,8 @@ import { AutomationStep } from './steps/AutomationStep';
 import { ChannelsStep } from './steps/ChannelsStep';
 import { ModeStep } from './steps/ModeStep';
 import { ProfileStep } from './steps/ProfileStep';
-import { ChatConnectionStep, MemoryConnectionStep } from './steps/ConnectionSteps';
+import { ProviderStep } from './steps/ProviderStep';
+import { MemoryConnectionStep } from './steps/ConnectionSteps';
 import { ReviewStep } from './steps/ReviewStep';
 import { SourcesStep } from './steps/SourcesStep';
 import { ClaimDoneStep } from './steps/ClaimDoneStep';
@@ -144,7 +145,7 @@ export function WizardShell() {
       switch (step.id) {
         case 'claim': body = <ClaimDoneStep key={key} step={step} />; break;
         case 'mode': body = <ModeStep key={key} step={step} />; break;
-        case 'provider': body = <ChatConnectionStep key={key} step={step} state={state} />; break;
+        case 'provider': body = <ProviderStep key={key} step={step} state={state} />; break;
         case 'profile': body = <ProfileStep key={key} step={step} state={state} />; break;
         case 'memory': body = <MemoryConnectionStep key={key} step={step} state={state} />; break;
         case 'channels': body = <ChannelsStep key={key} step={step} state={state} />; break;

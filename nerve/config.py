@@ -2745,6 +2745,7 @@ class MemoryConfig:
     llm_model: str = ""
     llm_base_url: str = ""
     llm_api_key: str = field(default="", repr=False)
+    embedding_provider: str = "openai"  # openai | chatgpt
     embedding_base_url: str = ""
     embedding_api_key: str = field(default="", repr=False)
     embeddings_enabled: bool | None = None  # None: legacy openai_api_key detection
@@ -2765,6 +2766,9 @@ class MemoryConfig:
         if llm_provider == "openai" and not llm_base_url:
             raise ConfigError("memory.llm_base_url is required for the OpenAI-compatible memory model")
         llm_model = str(d.get("llm_model") or "")
+        embedding_provider = d.get("embedding_provider", "openai")
+        if embedding_provider not in ("openai", "chatgpt"):
+            raise ConfigError("Invalid memory.embedding_provider")
         raw_cats = d.get("categories", [])
         categories = [MemoryCategoryConfig.from_dict(c) for c in raw_cats]
         raw_loom = d.get("loom")
@@ -2780,6 +2784,7 @@ class MemoryConfig:
             llm_model=llm_model,
             llm_base_url=llm_base_url,
             llm_api_key=d.get("llm_api_key") or "",
+            embedding_provider=embedding_provider,
             embedding_base_url=_checked_http_url(d.get("embedding_base_url"), "memory.embedding_base_url"),
             embedding_api_key=d.get("embedding_api_key") or "",
             embeddings_enabled=d.get("embeddings_enabled"),
@@ -4651,7 +4656,10 @@ class NerveConfig:
     def embeddings_enabled(self) -> bool:
         if self.memory.embeddings_enabled is not None:
             return self.memory.embeddings_enabled
-        return bool(self.memory.embedding_base_url or self.openai_api_key)
+        return bool(
+            self.memory.embedding_provider == "chatgpt"
+            or self.memory.embedding_base_url or self.openai_api_key
+        )
 
     def chat_provider_available(self) -> bool:
         return self.agent.backend == "codex" or self.credential_available()

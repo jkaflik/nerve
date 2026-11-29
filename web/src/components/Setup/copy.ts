@@ -24,7 +24,7 @@ export const STEP_HEADINGS: Record<SetupStepId, { heading: string; intro: string
   },
   provider: {
     heading: 'Connect a model',
-    intro: 'Choose how this server connects to Claude. Keys and tokens you enter are stored on the server, not in this browser.',
+    intro: 'Choose how Nerve connects to your chat model. Keys and tokens you enter are stored on the server, not in this browser.',
   },
   profile: {
     heading: 'About you',
@@ -113,6 +113,12 @@ export const PROVIDER_CARDS: { value: 'anthropic' | 'oauth' | 'host_login' | 'be
   { value: 'host_login', title: 'Claude Code login on this server', description: 'Nerve copies the Claude login this server already has.' },
   { value: 'bedrock', title: 'AWS Bedrock', description: 'Claude through your AWS account. Needs model access enabled in the region.' },
 ];
+
+export const CHATGPT_SUBSCRIPTION_CARD = {
+  value: 'chatgpt',
+  title: 'ChatGPT subscription',
+  description: 'Sign in to ChatGPT to use Codex. No API key needed.',
+} as const;
 
 /**
  * Where background jobs get a key when the model step holds a subscription

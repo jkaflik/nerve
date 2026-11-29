@@ -1273,6 +1273,30 @@ class TestMemory:
             assert not claimed.config.codex.api_key
             assert claimed.config.memory.llm_provider == "chatgpt"
 
+    async def test_subscription_embeddings_keep_the_custom_endpoint_separate(self, claimed):
+        url = "/api/setup/model-connections"
+        endpoint = {
+            "role": "embedding", "provider": "endpoint", "model": "embed-A",
+            "base_url": "https://embed.invalid/v1", "api_key": _OPENAI,
+        }
+        subscription = {
+            "role": "embedding", "provider": "chatgpt", "model": "text-embedding-3-small",
+        }
+        async with claimed.client() as http:
+            assert (await http.put(url, json=[endpoint])).is_success
+            response = await http.put(url, json=[subscription])
+            assert response.is_success and _OPENAI not in response.text
+            detail = step(response.json(), "memory")["detail"]
+            assert detail["embedding_provider"] == "chatgpt"
+            assert detail["embed_model"] == "text-embedding-3-small"
+            config = claimed.reload()
+            assert config.embeddings_enabled and config.memory.embedding_provider == "chatgpt"
+            assert config.memory.embedding_api_key == _OPENAI
+            endpoint.pop("api_key")
+            assert (await http.put(url, json=[endpoint])).is_success
+            assert claimed.config.memory.embedding_provider == "openai"
+            assert claimed.config.memory.embedding_api_key == _OPENAI
+
     async def test_key_adds_a_restart_debt_and_removal_clears_the_key(self, claimed):
         async with claimed.client() as http:
             bad = await http.put("/api/setup/memory", json={"openai_api_key": "nope"})

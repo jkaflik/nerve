@@ -31,6 +31,7 @@ import nerve._env  # noqa: F401  isort: skip
 import numpy as np
 
 from nerve import paths
+from nerve.agent.backends.codex.subscription import CodexEmbeddingClient, EMBEDDINGS_URL
 from nerve.config import ANTHROPIC_CLIENT_OPTIONS, NerveConfig
 from nerve.inference_principal import system_inference_headers
 from nerve.memory.backend import MemoryBackendUnavailable
@@ -956,7 +957,7 @@ class MemUBridge:
             getattr(self._service, "_llm_clients", {}).items()
         ):
             try:
-                if isinstance(client, _BedrockLLMClient):
+                if isinstance(client, (_BedrockLLMClient, CodexEmbeddingClient)):
                     await client.close()
                 else:
                     inner = getattr(client, "client", None)
@@ -1723,10 +1724,17 @@ class MemUBridge:
             }
 
             if self.config.embeddings_enabled:
+                memory = self.config.memory
+                subscription = memory.embedding_provider == "chatgpt"
                 llm_profiles["embedding"] = {
-                    "base_url": self.config.memory.embedding_base_url or "https://api.openai.com/v1",
-                    "api_key": (self.config.memory.embedding_api_key or "unused") if self.config.memory.embedding_base_url else self.config.openai_api_key,
-                    "embed_model": self.config.memory.embed_model,
+                    "base_url": EMBEDDINGS_URL.rsplit("/", 1)[0] if subscription else (
+                        memory.embedding_base_url or "https://api.openai.com/v1"
+                    ),
+                    "api_key": "unused" if subscription else (
+                        memory.embedding_api_key or "unused" if memory.embedding_base_url
+                        else self.config.openai_api_key
+                    ),
+                    "embed_model": memory.embed_model,
                     "client_backend": "sdk",
                 }
 
@@ -2279,6 +2287,12 @@ class MemUBridge:
         memory = self.config.memory
         for name in self._service.llm_profiles.profiles:
             if name == "embedding":
+                if memory.embedding_provider == "chatgpt":
+                    if name not in self._service._llm_clients:
+                        self._service._llm_clients[name] = CodexEmbeddingClient(
+                            self.config.codex, memory.embed_model,
+                        )
+                    continue
                 keyless = memory.embedding_base_url and not memory.embedding_api_key
             else:
                 keyless = memory.llm_provider == "openai" and not memory.llm_api_key

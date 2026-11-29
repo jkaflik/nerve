@@ -1,13 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  api, type SetupProviderDetail, type SetupProviderType, type SetupState, type SetupStep,
+  api, type ModelConnection, type SetupProviderDetail, type SetupProviderType, type SetupState, type SetupStep,
 } from '../../../api/client';
 import { useSetupStore } from '../../../stores/setupStore';
 import { Button, Select, TextField } from '../../ui';
 import { Cloud, KeyRound, Monitor, Sparkles } from '../../ui/icons';
-import { ChoiceCards } from '../ChoiceCards';
+import { ConnectionFields } from './ConnectionSteps';
+import { ChoiceCards, type Choice } from '../ChoiceCards';
 import {
-  COMMON_AWS_REGIONS, EFFORT_GUIDANCE, EFFORT_SERVER_DEFAULT, HOST_LOGIN_FOUND,
+  CHATGPT_SUBSCRIPTION_CARD, COMMON_AWS_REGIONS, EFFORT_GUIDANCE, EFFORT_SERVER_DEFAULT, HOST_LOGIN_FOUND,
   HOST_LOGIN_NONE, HOST_LOGIN_UNREADABLE, HOST_LOGIN_UNREADABLE_HINT, MANAGED_SOURCE_HINT, MANAGED_SOURCE_TEXT,
   MODEL_CRON_ELSEWHERE, MODEL_CRON_LINE, MODEL_DEFAULT_LINE, MODEL_FAMILY_GUIDANCE, MODEL_SERVER_DEFAULT,
   NO_LOCAL_SECRETS_TEXT,
@@ -123,6 +124,10 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
     model: detail.model || '',
     effort: detail.effort || '',
   }));
+  const [initialCodex] = useState<ModelConnection>(() => ({ role: 'chat',
+    provider: detail.codex_url ? 'endpoint' : 'chatgpt', model: detail.codex_model ?? '', base_url: detail.codex_url ?? '' }));
+  const [codex, setCodex] = useState(initialCodex);
+  const [usingCodex, setUsingCodex] = useState(detail.chat_backend === 'codex');
   const [form, setForm] = useState<Form>(initial);
   const [clientError, setClientError] = useState<{ field: string; detail: string } | null>(null);
   const [weakKeyWarning, setWeakKeyWarning] = useState(false);
@@ -136,7 +141,7 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
   // The secret the saved credential lives in, when it is one of the two.
   const savedSecret: SecretKey | null = detail.credential === 'api_key' ? 'anthropic_api_key'
     : detail.credential === 'oauth_token' ? 'claude_oauth_token' : null;
-  const compact = done && !locked && !managedCredential && !proxy && !changing
+  const compact = !usingCodex && done && !locked && !managedCredential && !proxy && !changing
     && (savedSecret !== null || detail.credential === 'bedrock');
 
   // Host-login detection is lazy and rate-limited on the server; it is
@@ -316,7 +321,8 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
     }
   };
 
-  const cards = PROVIDER_CARDS
+  type Method = SetupProviderType | 'chatgpt' | 'endpoint';
+  const cards: Choice<Method>[] = PROVIDER_CARDS
     .filter((c) => c.value !== 'host_login' || hostLogin?.available)
     // A key, a token and the server's login would all be stored here.
     .filter((c) => !keyless || c.value === 'bedrock')
@@ -327,6 +333,23 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
       icon: ICONS[c.value],
     }));
 
+  if (detail.chat_backend) {
+    cards.push({ ...CHATGPT_SUBSCRIPTION_CARD, icon: <Sparkles size={16} /> }, { value: 'endpoint', title: 'Custom Responses endpoint',
+      description: 'Connect Codex to an OpenAI-compatible server or proxy.', icon: <Cloud size={16} /> });
+  }
+  const savedCodex = detail.chat_backend === 'codex' && usingCodex && !changing;
+  const selectedMethod = usingCodex ? (codex.provider === 'endpoint' ? 'endpoint' : 'chatgpt') : form.type;
+  const chooseMethod = (method: Method) => {
+    if (method === selectedMethod) return;
+    setChanging(true);
+    if (method === 'chatgpt' || method === 'endpoint') {
+      setUsingCodex(true);
+      setCodex(previous => ({ ...previous, provider: method, api_key: undefined }));
+    } else {
+      setUsingCodex(false);
+      set('type', method);
+    }
+  };
   const showPicker = done || testedOk || justSaved;
   // Every model the API returned, the configured one marked. When the
   // instance was changed away from Nerve's own default, the help says which
@@ -373,11 +396,32 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
       step={step}
       heading={STEP_HEADINGS.provider.heading}
       intro={STEP_HEADINGS.provider.intro}
-      onSubmit={submit}
+      onSubmit={usingCodex ? () => savedCodex || save('provider', () => api.saveModelConnections([codex])) : submit}
       readOnly={locked}
-      dirty={dirty}
-      continueLabel={weakKeyWarning || testFailedWarning ? 'Save anyway' : undefined}
+      dirty={usingCodex !== (detail.chat_backend === 'codex') || (usingCodex ? !same(initialCodex, codex) : dirty)}
+      continueLabel={!usingCodex && (weakKeyWarning || testFailedWarning) ? 'Save anyway' : undefined}
     >
+      {!savedCodex && !compact && (usingCodex || (!managedCredential && !proxy) || changing) && (
+        <ChoiceCards
+          label="Model provider"
+          options={cards}
+          columns={2}
+          disabled={locked}
+          value={selectedMethod}
+          onChange={chooseMethod}
+        />
+      )}
+      {usingCodex ? savedCodex ? (
+        <div className="flex flex-col items-start gap-3 rounded-lg border border-border bg-surface-raised p-3">
+          <div>
+            <p className="text-sm font-medium">{codex.base_url ? 'Custom Responses endpoint' : 'ChatGPT subscription'}</p>
+            <p className="break-all text-sm text-text-muted">{codex.model}{codex.base_url && ` · ${codex.base_url}`}</p>
+          </div>
+          {!locked && <Button variant="secondary" size="sm" onClick={() => setChanging(true)}>Change connection</Button>}
+          <TestButton run={() => api.testModelConnection(codex)} disabled={locked} />
+        </div>
+      ) : <ConnectionFields key={codex.provider} title="Chat" value={codex} change={setCodex} locked={locked} /> : <>
+      {detail.chat_backend && (managedCredential || proxy) && !changing && !locked && <Button variant="secondary" size="sm" onClick={() => setChanging(true)}>Change connection</Button>}
       {managed && <Notice tone="locked">{MANAGED_SOURCE_TEXT[managed]}. {MANAGED_SOURCE_HINT[managed]}</Notice>}
       {/* Where a key could otherwise be entered or replaced, the reason it
           cannot be; a managed credential has already said who provides it. */}
@@ -418,14 +462,6 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
 
       {!compact && !managedCredential && !proxy && (
         <>
-          <ChoiceCards
-            label="Model provider"
-            options={cards}
-            value={form.type}
-            onChange={(v) => set('type', v)}
-            disabled={locked}
-            columns={2}
-          />
           {errFor('type') && <p role="alert" tabIndex={-1} className="text-sm text-error outline-none">{errFor('type')}</p>}
           {hostLogin && !hostLogin.available && (
             <p className="text-xs text-text-dim flex flex-wrap items-center gap-x-2">
@@ -558,6 +594,7 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
           </div>
         </div>
       )}
+      </>}
     </StepFrame>
   );
 }
