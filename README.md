@@ -151,6 +151,13 @@ behind NAT with no public URL.
 - Replying in the thread under a notification continues the session that sent it
 - You decide who may talk to it and where — by person, by channel, or both
 
+### Linear Agent
+
+Mention `@Nerve` or delegate an issue to it in Linear. Follow-ups and replies
+stay in the Linear Agent Session. Set up a private app in
+**Settings → Run setup again → Channels → Linear** on a self-hosted instance.
+See [Linear setup](docs/config.md#linear).
+
 ### ⏰ Cron Jobs
 
 Scheduled AI sessions via APScheduler. Three session modes:

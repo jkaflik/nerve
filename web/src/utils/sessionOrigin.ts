@@ -1,5 +1,5 @@
 import {
-  Bot, Clock, GitBranch, Hammer, Mail, MessageSquare, Plug, Send, Slack, Workflow,
+  Bot, Clock, GitBranch, Hammer, ListTodo, Mail, MessageSquare, Plug, Send, Slack, Workflow,
   type Icon,
 } from '../components/ui/icons';
 import type { Session, SessionTrigger } from '../types/chat';
@@ -24,6 +24,7 @@ export const ORIGIN_ICONS: Record<SessionTrigger, OriginIcon> = {
   slack: { icon: Slack, tone: ORIGIN_TONE },
   telegram: { icon: Send, tone: ORIGIN_TONE },
   email: { icon: Mail, tone: ORIGIN_TONE },
+  linear: { icon: ListTodo, tone: ORIGIN_TONE },
   cron: { icon: Clock, tone: ORIGIN_TONE },
   plan: { icon: Hammer, tone: 'text-hue-cyan/70' },
   workflow: { icon: Workflow, tone: ORIGIN_TONE },
@@ -48,7 +49,7 @@ export function showsOrigin(session: OriginFields): boolean {
 /** The origin line of each trigger when the details give no better one. */
 const FROM: Record<SessionTrigger, string> = {
   chat: 'From the web chat', api: 'From the API', slack: 'From Slack',
-  telegram: 'From Telegram', email: 'From email', cron: 'From a scheduled run',
+  telegram: 'From Telegram', email: 'From email', linear: 'From Linear', cron: 'From a scheduled run',
   plan: 'From a plan', workflow: 'From a workflow run',
   external: 'From an external client', system: 'From Nerve', unknown: 'From an unknown origin',
 };
@@ -62,6 +63,7 @@ export function originPhrase(session: OriginFields): string {
   const detail = session.origin_detail ?? {};
   if (session.trigger === 'slack' && detail.channel_name) return `From Slack #${detail.channel_name}`;
   if (session.trigger === 'slack' && detail.channel?.startsWith('D')) return 'From a Slack direct message';
+  if (session.trigger === 'linear' && detail.channel_name) return `From Linear · ${detail.channel_name}`;
   if (detail.hook) return `From webhook ${detail.hook}`;
   if (detail.run_later) return 'From Run later';
   if (detail.cron_job) return `From cron job ${detail.cron_job}`;

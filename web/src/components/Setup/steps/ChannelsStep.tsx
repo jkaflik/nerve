@@ -9,6 +9,7 @@ import {
 } from '../copy';
 import { secretManaged } from '../credentialSource';
 import { Field } from '../Field';
+import { LinearChannelCard } from '../LinearChannelCard';
 import { keepsLocalSecrets } from '../navigation';
 import { Notice } from '../Notice';
 import { PairingWidget } from '../PairingWidget';
@@ -373,6 +374,7 @@ export function ChannelsStep({ step, state }: { step: SetupStep; state: SetupSta
           )}
         </section>
       )}
+      {detail.linear_available && !locked && <LinearChannelCard onConnectionChange={load} />}
       {state.lockdown && !locked && (
         <p className="text-xs text-text-dim">Channel tokens are stored on this server, not in the repository, so you can enter them here.</p>
       )}

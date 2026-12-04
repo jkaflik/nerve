@@ -9,6 +9,7 @@ management and message dispatch.
 from __future__ import annotations
 
 import abc
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Flag, auto
 from typing import Any
@@ -70,6 +71,9 @@ class InboundMessage:
     actor: Actor | None = None
     conversation_title: str = ""                    # "general"; "" when unknown or direct
     post_answer: bool = True
+    # A channel may withdraw a queued message before the engine starts.
+    # The callback gets the resolved session ID and returns whether to run.
+    begin_turn: Callable[[str], bool] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass

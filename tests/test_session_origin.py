@@ -47,7 +47,7 @@ install = test_cause_attribution.install
 
 def test_the_vocabulary_is_closed():
     assert TRIGGERS == {
-        "chat", "api", "slack", "telegram", "email", "cron", "plan",
+        "chat", "api", "slack", "telegram", "email", "linear", "cron", "plan",
         "workflow", "external", "system", "unknown",
     }
     with pytest.raises(ValueError):

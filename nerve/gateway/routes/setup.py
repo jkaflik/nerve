@@ -538,6 +538,8 @@ async def _context(actor: Actor) -> _Context:
         available = tuple(AGENT_REGISTRY.keys())
     except Exception:  # noqa: BLE001
         available = ()
+    linear_available = bool(deps.linear_channel and deps.linear_channel.available)
+    linear = await db.get_linear_installation() if linear_available else None
     facts = Facts(
         credential_sources=setup_provenance.credential_sources(config),
         machine_switches=setup_provenance.machine_switches(config),
@@ -567,6 +569,8 @@ async def _context(actor: Actor) -> _Context:
         account_passwordless=passwordless,
         provider_last_test=_last_provider_test,
         available_agents=available,
+        linear_available=linear_available,
+        linear_workspace=linear.workspace_name if linear else None,
     )
     return _Context(facts=facts, actor=actor)
 

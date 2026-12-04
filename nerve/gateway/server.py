@@ -66,6 +66,7 @@ from nerve.gateway.mcp_apps_sandbox import (
     serves_sandbox as _serves_mcp_apps_sandbox,
 )
 from nerve.gateway.routes import (
+    get_deps,
     init_deps,
     register_all_routes,
     set_external_agents_sync,
@@ -692,6 +693,27 @@ async def lifespan(app: FastAPI):
             # retryable while the web UI and other channels continue starting.
             logger.error("Slack bot failed to start: %s", e, exc_info=True)
 
+        linear_channel = None
+        if not is_external_mode():
+            from nerve.channels.linear import LinearChannel
+
+            def linear_can_store_secrets() -> bool:
+                live = get_config()
+                return live.setup.local_secrets and not live.lockdown
+
+            candidate = None
+            try:
+                candidate = LinearChannel(_engine.router, db, linear_can_store_secrets)
+                startup_cleanups.append(("Linear channel", candidate.stop))
+                await candidate.start()
+            except Exception:
+                logger.exception("Linear channel failed to start")
+                if candidate is not None:
+                    await candidate.stop()
+            else:
+                linear_channel = candidate
+                get_deps().linear_channel = candidate
+
         # Hosted channels and sources: a shared gateway holds the provider
         # connections, polls the hosted sources, and streams admitted events to
         # /_internal/channel/v1/stream. Optional like Slack: a failure leaves
@@ -1128,6 +1150,9 @@ async def lifespan(app: FastAPI):
         _hosted_channels = None
     if telegram_channel:
         await telegram_channel.stop()
+    if linear_channel:
+        get_deps().linear_channel = None
+        await linear_channel.stop()
     await slack_runtime.shutdown()
     if ws_sync_task:
         # Exit through the loop's own stop path rather than cancelling it where
@@ -2013,7 +2038,7 @@ async def _load_uploaded_files(
 
 
 class RedactTokenQuery(logging.Filter):
-    """Drop ``token=<value>`` query values from uvicorn's access-log lines.
+    """Drop credentials in query strings from uvicorn's access-log lines.
 
     The local-mode frontend opens ``/ws?token=<session jwt>`` and uvicorn
     logs the full request target, so without this the instance log would
@@ -2023,9 +2048,11 @@ class RedactTokenQuery(logging.Filter):
     """
 
     _PATTERN = re.compile(r"([?&](?:token|access_token)=)[^&\s\"']+")
+    _LINEAR_CALLBACK = re.compile(r"(/linear/oauth/callback)\?[^\s\"']+")
 
     @classmethod
     def redact(cls, text: str) -> str:
+        text = cls._LINEAR_CALLBACK.sub(r"\1?<redacted>", text)
         return cls._PATTERN.sub(r"\1<redacted>", text)
 
     def filter(self, record: logging.LogRecord) -> bool:
@@ -2034,7 +2061,7 @@ class RedactTokenQuery(logging.Filter):
             record.args = tuple(self.redact(a) if isinstance(a, str) else a for a in args)
         elif isinstance(args, dict):
             record.args = {k: (self.redact(v) if isinstance(v, str) else v) for k, v in args.items()}
-        if isinstance(record.msg, str) and "token=" in record.msg:
+        if isinstance(record.msg, str):
             record.msg = self.redact(record.msg)
         return True
 

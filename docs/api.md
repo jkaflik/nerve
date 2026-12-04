@@ -1104,7 +1104,7 @@ Session payloads also carry where the session comes from:
 
 - `trigger`: the kind of event that started the session. One of `chat` (a
   person in the web UI, also the onboarding conversation and forks), `api`
-  (`/api/chat`, other REST callers, webhooks), `slack`, `telegram`, `email`,
+  (`/api/chat`, other REST callers, webhooks), `slack`, `telegram`, `email`, `linear`,
   `cron` (cron jobs and "Run later" with a delay), `plan` (plan implementation and planner
   sessions), `workflow` (workflow runs and review loop legs), `external` (MCP
   satellite sessions and imported threads), `system` (the autonomous
